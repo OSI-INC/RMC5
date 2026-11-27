@@ -75,6 +75,9 @@
 -- CK on an instruction that writes to process memory. It will
 -- persist until after the next CK rising edge.
 
+-- V1.2, [26-NOV-26] Change some port types to boolean. Add CKEN to 
+-- enable and disable clock edges.
+
 library ieee;  
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -272,7 +275,7 @@ begin
 
 -- The stack is a separate memory of width equal to the greater of the
 -- data and operand widths.
-	process (CK)
+	Stack : process (all)
 	begin
 		if rising_edge(CK) then
 			if WRST then
@@ -289,7 +292,7 @@ begin
 
 -- The Central Processing Unit reads and writes from instruction, process, and 
 -- stack memory.
-	MCU : process (CK, RESET) is
+	MCU : process (all) is
 	variable next_A : data_type;
 	variable next_flag_Z, next_flag_C, next_flag_I : boolean;
 	variable next_PC, next_IX : operand_type;
@@ -312,7 +315,7 @@ begin
 			RISRV <= false;
 			
 		-- Otherwise we repond to the rising edge of CK.
-		elsif rising_edge(CK) then
+		elsif rising_edge(CK) and CKEN then
 		
 			-- Define default next values. We end up stating explicitly what
 			-- the next state and next program counter will be.
@@ -592,18 +595,18 @@ begin
 		
 		if IRQ and (not flag_I) and (state = read_opcode) then
 			stack_data_in(addr_len-1 downto 0) <= prog_cntr;
-			WRST <= true;
+			WRST <= CKEN;
 		else
 			case opcode is
 			
 			when ld_m_A =>
 				if (state = read_opcode) then
-					WDS <= true;
+					WDS <= CKEN;
 				end if;
 			
 			when ld_IX_A =>
 				if (state = read_opcode) then
-					WDS <= true;
+					WDS <= CKEN;
 				end if;
 				mcu_addr <= reg_IX;
 				
@@ -613,7 +616,7 @@ begin
 			when push_A =>
 				stack_data_in(data_len-1 downto 0) <= reg_A;
 				if (state = read_opcode) then
-					WRST <= true;
+					WRST <= CKEN;
 				end if;
 
 			when push_F =>
@@ -621,13 +624,13 @@ begin
 				stack_data_in(1) <= to_std_logic(flag_C);
 				stack_data_in(0) <= to_std_logic(flag_Z);
 				if (state = read_opcode) then
-					WRST <= true;
+					WRST <= CKEN;
 				end if;
 				
 			when call_nn =>
 				stack_data_in(addr_len-1 downto 0) <= prog_cntr;
 				if (state = read_opcode) then
-					WRST <= true;
+					WRST <= CKEN;
 				end if;
 
 			when others =>
@@ -635,7 +638,8 @@ begin
 			
 			end case;
 		end if;
-		alu_in_x <= reg_A;
+
+		alu_in_x <= reg_A;
 		alu_in_y <= mcu_data_in;
 		alu_cin <= false;
 		alu_ctrl <= alu_cmd_add;
@@ -776,7 +780,7 @@ end process;
 -- to registers by the MCU. The resulting ISRV signal can be used
 -- to boost the MCU clock in the same way that a write to a BOOST
 -- and ENFCK register can do the same.
-	ISRV_Delay : process (RESET, CK) is
+	ISRV_Delay : process (all) is
 	begin
 		if (RESET = '1') then
 			ISRV <= false;

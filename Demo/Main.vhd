@@ -28,7 +28,6 @@ architecture behavior of main is
 
 -- Microcontroller data in and out.
 	signal mcu_data_in, mcu_data_out : std_logic_vector(data_len-1 downto 0);
-	signal wds_boolean, irsv_boolean : boolean;
 	signal prog_cntr : std_logic_vector(addr_len-1 downto 0);
 	signal prog_data : std_logic_vector(instr_len-1 downto 0);
 
