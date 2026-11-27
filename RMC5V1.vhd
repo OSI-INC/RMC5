@@ -48,9 +48,10 @@
 
 -- The process memory must be asynchronous on read cycles. If the 
 -- memory reads were to by synchronous, it would be impossible for the
--- processor to complete a read instruction in one clock cycle. The-- process memory can be synchronous on write cycles, and we can write 
--- either on the rising or falling edge of CK. Alternatively, the 
--- process memory can use WDS as its write data strobe.
+-- processor to complete a read instruction in one clock cycle.
+-- Process memory writes must take place on the rising edge of CK 
+-- when WDS is true. The address and data are provided by mcu_addr 
+-- and mcu_data_out.
 
 -- The RMC5 instructions do not carry data constants. Data constants 
 -- must be provided by locations in process memory. Either the process
@@ -88,8 +89,8 @@ entity RMC5_MCU is
 		data_len : positive := 8; -- Must be 8 for 8-bit data
 		opcode_len : positive := 5; -- Must be 5 for 32 opcodes
 		operand_len : positive := addr_len; -- All operands are memory addresses
-		instr_len : positive := opcode_len+operand_len; -- Instruction memory width
-        sp_len : positive := 4; -- Can be 2 to 16 for 4 Byte to 64 KByte Stack
+		instr_len : positive := opcode_len+addr_len; -- Instruction memory width
+		sp_len : positive := 4; -- 2-16 for 4 to 65536 stack entries
 		start_pc : natural := 0; -- A location in instruction memory
 		interrupt_pc : natural := 3 -- A location in instruction memory
 	);
@@ -104,7 +105,7 @@ entity RMC5_MCU is
 		ISRV : out boolean; -- Interrupt Service
 		RESET : in std_logic; -- Hard Reset
 		CK : in std_logic; -- The clock, duty cycle 50%, CPU uses rising edges
-		CKEN : in boolean -- Clock Enable, enables activity on CK edges
+		CKEN : in boolean -- Clock Enable, enable instruction e
 	); 
 end;
 
@@ -118,9 +119,9 @@ architecture behavior of RMC5_MCU is
 
 -- Definition of operation codes. We have the constant name we will be using
 -- in the VHDL definition of the CPU to refer to an operation, followed by 
--- the hexadecimal byte value by which this operation will be invoked as a 
+-- the five-bit value by which this operation will be invoked as a 
 -- program is being executed, and the instruction pneumonic that shows what
--- the instruction does, and how it is to be written in the OSR8 assembly 
+-- the instruction does, and how it is to be written in the RMC5 assembly 
 -- language. We use "n" for a process memory single-location constant. We
 -- use "nn" for a memory address constant. We use either "(nn)" for the
 -- contents of location nn in process memory. In our constant names, we do
@@ -240,16 +241,14 @@ architecture behavior of RMC5_MCU is
 	signal reg_IX : operand_type;
 
 -- The flags are bits in the Flag Register, but we work with them as separate
--- boolean signals so as to simplify our code. We have the Zero flag, Carry
--- flag, Sign flag, and Interrupt flag.
+-- boolean signals so as to simplify our code. We have Zero (Z), Carry (C),
+-- and Interrupt Disable (I) flags.
 	signal flag_Z, flag_C, flag_I : boolean;
 
--- The Stack Pointer (SP) we use to manage an upward-growing stack. The
--- Stack Pointer points to the empty location on top of the stack, which 
--- is the byte above the one most recently pushed onto the stack. When we 
--- push a byte onto the stack, we write to the stack and then increment
--- the stack pointer. When we pop from the stack, we decrement the stack
--- pointer, then read from the stack. 
+-- The Stack Pointer points to the next empty location on the stack.
+-- When we push a value, we write to this location and increment the
+-- stack pointer. When we pop a value, we decrement the stack pointer
+-- and then read from the stack.
 	constant stack_depth : positive := 2**sp_len;
 	constant stack_width : positive := max_int(data_len, addr_len);
 	type stack_type is array (0 to stack_depth-1)
@@ -258,7 +257,10 @@ architecture behavior of RMC5_MCU is
 	signal reg_SP : std_logic_vector(sp_len-1 downto 0);
 	signal stack_data_out : std_logic_vector(stack_width-1 downto 0);
 	signal stack_data_in : std_logic_vector(stack_width-1 downto 0);
-	signal WRST : boolean;
+	signal WRST : boolean; -- Write Stack
+	signal WREN : boolean;	-- Enable Writing
+	attribute syn_keep of WRST, WREN : signal is true;
+	attribute nomerge of WRST, WREN : signal is "";	
 	
 -- This signal is the one the MCU sets on the rising edge of CK to
 -- indicated that it is executing an interrupt routine. We will delay
@@ -298,7 +300,7 @@ begin
 	variable next_PC, next_IX : operand_type;
 	variable next_SP : std_logic_vector(sp_len-1 downto 0);
 	variable next_RISRV : boolean;
-	variable next_state : integer range 0 to 3;
+	variable next_state : integer range 0 to 2;
 						
 	begin
 
@@ -327,10 +329,9 @@ begin
 			next_flag_C := flag_C;
 			next_flag_Z := flag_Z;
 			next_flag_I := flag_I;
-			next_RISRV := RISRV;
-			
-			-- Read the first byte of the instruction. Most instructions will be executed
-			-- in one state, but a few need more states.
+			next_RISRV := RISRV;
+			-- Decode the instruction. Most instructions execute in one clock
+			-- cycle, but some stack operations require additional cycles.
 			if (state = read_opcode) then
 					
 				-- We handle an interrupt pushing the program counter onto the 
@@ -391,8 +392,8 @@ begin
 						next_state := read_opcode;
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 
-					-- Push operations for A and F onto the eight-bit wide stack. Clock
-					-- Cycles = 1.
+					-- Push operations for the eight-bit registers A and F.	Clock 
+					-- Cycles =	1.
 					when push_A | push_F => 
 						next_SP := std_logic_vector(unsigned(reg_SP)+1);
 						next_state := read_opcode;
@@ -560,10 +561,9 @@ begin
 
 				end case;
 							
-			-- The increment-program-counter state increments the program counter and moves
-			-- to the read-opcode state. We use it when returning from a subroutine or a
-			-- software interrupt, to increment the program counter we popped off the stack
-			-- so that it points to the next instruction after the call or software interrupt.
+			-- Increment the program counter following a return from a
+			-- subroutine, so that execution resumes at the instruction
+			-- following the call.
 			elsif (state = incr_pc) then
 				next_state := read_opcode;
 				next_PC := std_logic_vector(unsigned(prog_cntr)+1);	
@@ -592,21 +592,22 @@ begin
 		stack_data_in <= (others => '0');
 		WDS <= false;
 		WRST <= false;
+		WREN <= CKEN and (RESET = '0');	
 		
 		if IRQ and (not flag_I) and (state = read_opcode) then
 			stack_data_in(addr_len-1 downto 0) <= prog_cntr;
-			WRST <= CKEN;
+			WRST <= WREN;
 		else
 			case opcode is
 			
 			when ld_m_A =>
 				if (state = read_opcode) then
-					WDS <= CKEN;
+					WDS <= WREN;
 				end if;
 			
 			when ld_IX_A =>
 				if (state = read_opcode) then
-					WDS <= CKEN;
+					WDS <= WREN;
 				end if;
 				mcu_addr <= reg_IX;
 				
@@ -616,7 +617,7 @@ begin
 			when push_A =>
 				stack_data_in(data_len-1 downto 0) <= reg_A;
 				if (state = read_opcode) then
-					WRST <= CKEN;
+					WRST <= WREN;
 				end if;
 
 			when push_F =>
@@ -624,13 +625,13 @@ begin
 				stack_data_in(1) <= to_std_logic(flag_C);
 				stack_data_in(0) <= to_std_logic(flag_Z);
 				if (state = read_opcode) then
-					WRST <= CKEN;
+					WRST <= WREN;
 				end if;
 				
 			when call_nn =>
 				stack_data_in(addr_len-1 downto 0) <= prog_cntr;
 				if (state = read_opcode) then
-					WRST <= CKEN;
+					WRST <= WREN;
 				end if;
 
 			when others =>
@@ -730,41 +731,12 @@ end process;
 			result(data_len downto 1) := inx(data_len-1 downto 0);
 			result(0) := to_std_logic(alu_cin);	
 			
-		 -- Rotate Left Circuiar of X
-		when alu_cmd_rlc => 
-			result(data_len-1 downto 1) := inx(data_len-2 downto 0);
-			result(0) := inx(data_len-1);	
-			result(data_len) := inx(data_len-1);
-			
 		-- Rotate Right of X
 		when alu_cmd_rr  =>
 			result(data_len-1) := to_std_logic(alu_cin);
 			result(data_len-2 downto 0) := inx(data_len-1 downto 1);
 			result(data_len) := inx(0);		
 			
-		-- Rotate Right Circular of X
-		when alu_cmd_rrc =>  
-			result(data_len-2 downto 0) := inx(data_len-1 downto 1);
-			result(data_len-1) := inx(0);		
-			result(data_len) := inx(0);		
-			
-		-- Shift Left Arithmetic of X
-		when alu_cmd_sla =>  
-			result(data_len downto 1) := inx(data_len-1 downto 0);
-			result(0) :='0';	
-			
-		-- Shift Right Arithmetic of X
-		when alu_cmd_sra =>  
-			result(data_len-2 downto 0) := inx(data_len-1 downto 1);
-			result(data_len-1) := inx(data_len-1);		
-			result(data_len) := inx(0);		
-			
-		-- Shift Right Logical of X
-		when alu_cmd_srl => 
-			result(data_len-2 downto 0) := inx(data_len-1 downto 1);
-			result(data_len-1) := '0';		
-			result(data_len) := inx(0);		
-
 		-- Let the default values stand.
 		when others =>
 			null;
@@ -775,11 +747,10 @@ end process;
 		alu_cout <= result(data_len) = '1';
 	end process;
 
--- The ISRV Delay takes RISRV generated on the rising edge of CK
--- and delays until the falling edge, so as to match signals written
--- to registers by the MCU. The resulting ISRV signal can be used
--- to boost the MCU clock in the same way that a write to a BOOST
--- and ENFCK register can do the same.
+-- Delay RISRV from the rising edge of CK to the falling edge
+-- to produce ISRV. This delay operates independently of CKEN,
+-- allowing external clock control logic to detect interrupt
+-- entry and completion.
 	ISRV_Delay : process (all) is
 	begin
 		if (RESET = '1') then
