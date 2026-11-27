@@ -17,17 +17,17 @@
 -- Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, 
 -- USA.
 
--- The RMC5 requires seperate instruction and process memories. Both 
+-- The RMC5 requires separate instruction and process memories. Both 
 -- memories have maximum size set by addr_len. The instruction memory 
--- locations contain five-bit opcodes in the top bits and adr_len 
+-- locations contain five-bit opcodes in the top bits and addr_len 
 -- operands in the bottom bits. The operand can be an address in 
 -- instruction memory, an address in process memory, or it can be 
 -- ignored. The operand is never a constant data value: we obtain 
 -- constants by reading them from process memory locations. Process 
--- memory locations always eight bits wide.
+-- memory locations are always eight bits wide.
 
 -- The RMC5 clock, CK, can be any speed up to a maximum dictated by
--- the logic chip sample, hold, and propagation times. 
+-- the logic chip setup, hold, and propagation times. 
 
 -- The program stack is internal to this entity, implemented in
 -- distributed RAM. The length of the stack is set by the sp_len generic
@@ -39,7 +39,7 @@
 -- The instruction memory and process memory are external to the RMC5.-- The instruction memory should be pre-loaded with the program. It can
 -- be asynchronous or synchronous memory, but if synchronous, it must be 
 -- read on the falling edge of CK and written on the rising edge of CK. 
--- Writing to instruction memory implies that a dual-port memory to which 
+-- Writing to instruction memory implies a dual-port memory to which 
 -- we can write one location even as we are reading from another location.
 -- We avoid conflict within the dual-port memory by writing and reading
 -- on different edges of CK. We can use Embedded Block RAM (EBR) for 
@@ -47,7 +47,7 @@
 -- synchronous. We can also use asynchronous, distributed ROM.
 
 -- The process memory must be asynchronous on read cycles. If the 
--- memory reads were to by synchronous, it would be impossible for the
+-- memory reads were to be synchronous, it would be impossible for the
 -- processor to complete a read instruction in one clock cycle.
 -- Process memory writes must take place on the rising edge of CK 
 -- when WDS is true. The address and data are provided by mcu_addr 
@@ -63,21 +63,23 @@
 -- so it can get back to its main program. The ISRV output is a flag to show
 -- that an interrupt is being serviced. The flag is set on the falling edge of
 -- the clock, which is convenient for the clock boost state machines we tend
--- to use in our battery-powered devices.
-
--- The RESET signal will put the program counter back to start_pc. Interrupts 
--- execute from interrupt_pc.
+-- to use in our battery-powered devices. Interrupt entry saves the program 
+-- counter on the stack and sets the Interrupt Disable flag. The accumulator, 
+-- index register, and arithmetic flags are not saved automatically. The 
+-- interrupt routine must preserve these if required. Nested interrupts are 
+-- not supported by the ISRV mechanism. The RESET signal will put the program 
+-- counter back to start_pc. Interrupts execute from interrupt_pc.
 
 -- V1.1, [29-OCT-26] Combinatorial instruction memory interface,
--- combinatorial read interface with external process memory. The 
--- Write Data Strobe (WDS) signal marks when the data provided -- by the microcontroller should be written to the process memory
--- location specified by the mcu address. The WDS signal will be
--- asserted some combinatorial delay after the rising edge of 
--- CK on an instruction that writes to process memory. It will
--- persist until after the next CK rising edge.
+-- combinatorial read interface with external process memory.
+-- The WDS signal indicates that the microcontroller will write
+-- to process memory on the next rising edge of CK. The address
+-- and data must be valid at that edge. Consecutive write
+-- instructions may leave WDS asserted continuously.
 
--- V1.2, [26-NOV-26] Change some port types to boolean. Add CKEN to 
--- enable and disable clock edges.
+-- V1.2, [26-NOV-26] Change control ports to boolean. Add CKEN
+-- to permit suspension of instruction execution. Inhibit
+-- process memory and stack writes during RESET or suspension.
 
 library ieee;  
 use ieee.std_logic_1164.all;
@@ -85,7 +87,7 @@ use ieee.numeric_std.all;
 
 entity RMC5_MCU is 
 	generic (
-		addr_len : positive := 7; -- Range 5-16 for 32-Byte to 64-KByte Memories
+		addr_len : positive := 7; -- Range 5-16 for 32 to 65536 locations
 		data_len : positive := 8; -- Must be 8 for 8-bit data
 		opcode_len : positive := 5; -- Must be 5 for 32 opcodes
 		operand_len : positive := addr_len; -- All operands are memory addresses
@@ -105,7 +107,7 @@ entity RMC5_MCU is
 		ISRV : out boolean; -- Interrupt Service
 		RESET : in std_logic; -- Hard Reset
 		CK : in std_logic; -- The clock, duty cycle 50%, CPU uses rising edges
-		CKEN : in boolean -- Clock Enable, enable instruction e
+		CKEN : in boolean -- Clock Enable, enable instruction execution and writes
 	); 
 end;
 
@@ -120,17 +122,17 @@ architecture behavior of RMC5_MCU is
 -- Definition of operation codes. We have the constant name we will be using
 -- in the VHDL definition of the CPU to refer to an operation, followed by 
 -- the five-bit value by which this operation will be invoked as a 
--- program is being executed, and the instruction pneumonic that shows what
+-- program is being executed, and the instruction mnemonic that shows what
 -- the instruction does, and how it is to be written in the RMC5 assembly 
 -- language. We use "n" for a process memory single-location constant. We
 -- use "nn" for a memory address constant. We use either "(nn)" for the
 -- contents of location nn in process memory. In our constant names, we do
 -- not write "(nn)" because parentheses are generally not allowed in the
--- contant naming strings, so we write "m" instead. We write "(IX)" for 
--- the contents of location IX in process memory. We write "jp nz" for jump 
--- if not zero, "ld A,(nn)" for "load register A with the contents of process
--- memory address nn", and so on. Our syntax for assembler code follows that
--- of the venerable Z80 microprocessors.
+-- constant names, so we write "m" instead. We write "(IX)" for the contents 
+-- of location IX in process memory. We write "jp nz" for jump if not zero, 
+-- "ld A,(nn)" for "load register A with the contents of process memory 
+-- address nn", and so on. Our syntax for assembler code follows that of 
+-- the venerable Z80 microprocessors.
 
 -- Program control
 	constant nop       : opcode_type := "00000"; -- 00 nop
@@ -209,21 +211,14 @@ architecture behavior of RMC5_MCU is
 	attribute syn_keep of alu_out : signal is true;
 	attribute nomerge of alu_out : signal is "";	
 
--- Arithmetic Logic Unit control codes. Not all of these need be supported by
--- the MCU instruction set. Any that are not used will be optimized away by
--- the compiler.
+-- Arithmetic Logic Unit control codes.
 	constant alu_cmd_add  : alu_ctrl_type := "0000"; -- Add X and Y
 	constant alu_cmd_sub  : alu_ctrl_type := "0001"; -- Subtract Y from X
 	constant alu_cmd_and  : alu_ctrl_type := "0100"; -- Bitwise AND of X and Y
 	constant alu_cmd_xor  : alu_ctrl_type := "0101"; -- Bitwise XOR of X and Y
 	constant alu_cmd_or   : alu_ctrl_type := "0110"; -- Bitwise OR of X and Y
 	constant alu_cmd_rl   : alu_ctrl_type := "1000"; -- Rotate Left of X
-	constant alu_cmd_rlc  : alu_ctrl_type := "1001"; -- Rotate Left Circuiar of X
-	constant alu_cmd_sla  : alu_ctrl_type := "1010"; -- Shift Left Arithmetic of X
 	constant alu_cmd_rr   : alu_ctrl_type := "1100"; -- Rotate Right of X
-	constant alu_cmd_rrc  : alu_ctrl_type := "1101"; -- Rotate Right Circular of X
-	constant alu_cmd_sra  : alu_ctrl_type := "1110"; -- Shift Right Arithmetic of X
-	constant alu_cmd_srl  : alu_ctrl_type := "1111"; -- Shift Right Logical of X
 
 -- Instruction fields.
 	signal opcode : opcode_type;
@@ -263,7 +258,7 @@ architecture behavior of RMC5_MCU is
 	attribute nomerge of WRST, WREN : signal is "";	
 	
 -- This signal is the one the MCU sets on the rising edge of CK to
--- indicated that it is executing an interrupt routine. We will delay
+-- indicate that it is executing an interrupt routine. We will delay
 -- until the falling edge of CK to make ISRV.
 	signal RISRV : boolean;
 	
@@ -287,7 +282,7 @@ begin
 	end process;
 	stack_data_out <= stack_mem(to_integer(unsigned(reg_SP)));
 	
--- Global opcode and operand variables separate the top and bottom sections
+-- Global opcode and operand signals separate the top and bottom sections
 -- of the instruction that is currently output from the instruction memory.
 	opcode <= prog_data(instr_len-1 downto instr_len-opcode_len);
 	operand <= prog_data(addr_len-1 downto 0);
@@ -304,7 +299,7 @@ begin
 						
 	begin
 
-		-- Reset the cpu state and program counter until we enter standby mode.
+		-- Initialize the processor state, registers, and program counter.
 		if (RESET ='1') then 
 			state <= read_opcode;
 			prog_cntr <= std_logic_vector(to_unsigned(start_pc,addr_len)); 
@@ -316,7 +311,7 @@ begin
 			flag_I <= false;
 			RISRV <= false;
 			
-		-- Otherwise we repond to the rising edge of CK.
+		-- Otherwise we respond to the rising edge of CK.
 		elsif rising_edge(CK) and CKEN then
 		
 			-- Define default next values. We end up stating explicitly what
@@ -359,21 +354,21 @@ begin
 						next_state := read_opcode;
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 						
-					-- Return from interrupt, we start by decremending the stack pointer 
+					-- Return from interrupt, we start by decrementing the stack pointer 
 					-- and freezing the program counter. Clock Cycles = 2.
 					when ret_int =>
 						next_SP := std_logic_vector(unsigned(reg_SP)-1);
 						next_state := read_stack;
 						next_PC := prog_cntr;
 				
-					-- Indirect eight-bit read operations using operand as address. Clock 
+					-- Direct eight-bit read operations using operand as address. Clock 
 					-- Cycles = 1.
 					when ld_A_m =>
 						next_A := mcu_data_in;
 						next_state := read_opcode;
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 						
-					-- Indirect eight-bit write operations using IX as address. Clock 
+					-- Dseirect eight-bit write operations using IX as address. Clock 
 					-- Cycles = 1.
 					when ld_IX_A =>
 						next_state := read_opcode;
@@ -530,7 +525,7 @@ begin
 				case opcode is
 				
 				-- For the pop instructions, we take the stack value and load into a
-				-- flag or registesr.
+				-- flag register or accumulator.
 				when pop_A | pop_F =>
 					case opcode is
 						when pop_A => next_A := stack_data_out(data_len-1 downto 0);
@@ -583,8 +578,11 @@ begin
 			RISRV <= next_RISRV;
 		end if;
 	end process;
+	
+-- Write enable takes CKEN and combines with !RESET.
+	WREN <= CKEN and (RESET = '0');	
 
-	-- Here we have combinatorial logic that produce various MCU signals.
+-- Here we have combinatorial logic that produces various MCU signals.
 	MCU_MUX : process (all) is
 	begin		
 		mcu_addr <= operand;
@@ -592,7 +590,6 @@ begin
 		stack_data_in <= (others => '0');
 		WDS <= false;
 		WRST <= false;
-		WREN <= CKEN and (RESET = '0');	
 		
 		if IRQ and (not flag_I) and (state = read_opcode) then
 			stack_data_in(addr_len-1 downto 0) <= prog_cntr;
