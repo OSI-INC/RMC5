@@ -10,18 +10,19 @@ use ieee.numeric_std.all;
 
 entity main is 
 	generic (
-		addr_len : positive := 9; -- Can be five to sixteen
+		addr_len : positive := 10; -- Can be five to sixteen
 		data_len : positive := 8; -- Must be eight
-		instr_len : positive := addr_len + 5
+		instr_len : positive := addr_len + 5;
+		sp_len : positive := 4 -- Stack pointer length
 	);
-	port (
-		mcu_data : inout std_logic_vector(data_len-1 downto 0);
-		mcu_addr : out std_logic_vector(addr_len-1 downto 0);
-		WDS : inout std_logic;
-		IRSV : out std_logic;
-		CK, IRQ, RESET : in std_logic
-	);
-end;
+port (
+    mcu_data : inout std_logic_vector(data_len-1 downto 0);
+    mcu_addr : out std_logic_vector(addr_len-1 downto 0);
+    WDS : out boolean;
+    ISRV : out boolean;
+    IRQ, CKEN : in boolean;
+    CK, RESET : in std_logic
+);end;
 
 architecture behavior of main is
 
@@ -44,8 +45,6 @@ begin
 -- The Bus Controller decides when to drive the data lines.
 	mcu_data <= mcu_data_out when WDS else (others => 'Z');
 	mcu_data_in <= mcu_data;
-	WDS <= to_std_logic(wds_boolean);
-	IRSV <= to_std_logic(irsv_boolean);	
 
 -- The instruction memory
 	Instruction_Memory : entity ROM
@@ -60,7 +59,8 @@ begin
 -- The RMC5, configured for this application by its generic map.
 	Microcontroller : entity RMC5_MCU
 		generic map (
-			addr_len => addr_len
+			addr_len => addr_len,
+			sp_len => sp_len
 		)
 		port map (
 			prog_cntr => prog_cntr,
@@ -68,10 +68,11 @@ begin
 			mcu_data_out => mcu_data_out,
 			mcu_data_in => mcu_data_in,
 			mcu_addr => mcu_addr,
-			WDS => wds_boolean,
-			IRQ => (IRQ = '1'),
-			ISRV => irsv_boolean,
+			WDS => WDS,
+			IRQ => IRQ,
+			ISRV => ISRV,
 			RESET => RESET,
-			CK => CK
+			CK => CK,
+			CKEN => CKEN
 		);
 end behavior;

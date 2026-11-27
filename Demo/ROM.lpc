@@ -1,9 +1,9 @@
 [Device]
 Family=machxo2
 PartType=LCMXO2-1200ZE
-PartName=LCMXO2-1200ZE-1SG32C
+PartName=LCMXO2-1200ZE-1TG100C
 SpeedGrade=1
-Package=QFN32
+Package=TQFP100
 OperatingCondition=COM
 Status=S
 
@@ -16,8 +16,8 @@ CoreRevision=5.4
 ModuleName=ROM
 SourceFormat=VHDL
 ParameterFileVersion=1.0
-Date=11/05/2026
-Time=21:14:01
+Date=11/20/2026
+Time=20:51:18
 
 [Parameters]
 Verilog=0
@@ -27,13 +27,13 @@ Destination=Synplicity
 Expression=BusA(0 to 7)
 Order=Big Endian [MSB:LSB]
 IO=0
-Address=512
-Data=14
+Address=1024
+Data=15
 enByte=0
 ByteSize=9
 OutputEn=0
 ClockEn=0
-Optimization=Area
+Optimization=Speed
 Reset=Sync
 Reset1=Sync
 Init=0
@@ -49,4 +49,4 @@ no_init=0
 c:/kevan/rmc5/demo/rom.mem=mem
 
 [Command]
-cmd_line= -w -n ROM -lang vhdl -synth synplify -bus_exp 7 -bb -arch xo2c00 -type romblk -device LCMXO2-1200ZE -addr_width 9 -data_width 14 -num_words 512 -cascade 11 -memfile "c:/kevan/rmc5/demo/rom.mem" -memformat bin
+cmd_line= -w -n ROM -lang vhdl -synth synplify -bus_exp 7 -bb -arch xo2c00 -type romblk -device LCMXO2-1200ZE -addr_width 10 -data_width 15 -num_words 1024 -cascade -1 -memfile "c:/kevan/rmc5/demo/rom.mem" -memformat bin

@@ -37,7 +37,7 @@
 -- writes.
 
 -- The instruction memory and process memory are external to the RMC5.-- The instruction memory should be pre-loaded with the program. It can
--- asynchronous or synchronous memory, but if synchronous, it must be 
+-- be asynchronous or synchronous memory, but if synchronous, it must be 
 -- read on the falling edge of CK and written on the rising edge of CK. 
 -- Writing to instruction memory implies that a dual-port memory to which 
 -- we can write one location even as we are reading from another location.
@@ -59,15 +59,13 @@
 
 -- The IRQ input is the interrupt request line from external logic. The memory 
 -- management unit (MMU) must provide a way for the MCU to clear the IRQ signal 
--- so it can get back to its main program. The IRSV output is a flag to show
+-- so it can get back to its main program. The ISRV output is a flag to show
 -- that an interrupt is being serviced. The flag is set on the falling edge of
 -- the clock, which is convenient for the clock boost state machines we tend
 -- to use in our battery-powered devices.
 
--- The RESET signal will put the program counter back to start_pc and the stack
--- pointer to zero. The stack is upward-going. The processor expects RAM for
--- the stack in the locations zero and up, but we can set the stack pointer to
--- some other value with an instruction. Interrupts execute from interrupt_pc.
+-- The RESET signal will put the program counter back to start_pc. Interrupts 
+-- execute from interrupt_pc.
 
 -- V1.1, [29-OCT-26] Combinatorial instruction memory interface,
 -- combinatorial read interface with external process memory. The 
@@ -88,7 +86,7 @@ entity RMC5_MCU is
 		opcode_len : positive := 5; -- Must be 5 for 32 opcodes
 		operand_len : positive := addr_len; -- All operands are memory addresses
 		instr_len : positive := opcode_len+operand_len; -- Instruction memory width
-        sp_len : positive := 3; -- Can be 3 to 16 for 8 Byte to 64 KByte Stack
+        sp_len : positive := 4; -- Can be 2 to 16 for 4 Byte to 64 KByte Stack
 		start_pc : natural := 0; -- A location in instruction memory
 		interrupt_pc : natural := 3 -- A location in instruction memory
 	);
@@ -102,7 +100,9 @@ entity RMC5_MCU is
 		IRQ : in boolean; -- Interrupt Request
 		ISRV : out boolean; -- Interrupt Service
 		RESET : in std_logic; -- Hard Reset
-		CK : in std_logic); -- The clock, duty cycle 50%.
+		CK : in std_logic; -- The clock, duty cycle 50%, CPU uses rising edges
+		CKEN : in boolean -- Clock Enable, enables activity on CK edges
+	); 
 end;
 
 architecture behavior of RMC5_MCU is 
@@ -502,16 +502,18 @@ begin
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 						next_state := read_opcode;
 						
-					-- Increment the index register. Clock Cycles = 1;
-						next_IX := std_logic_vector(unsigned(operand)+1);
+					-- Increment the index register. Clock Cycles = 1.
+					when inc_IX =>
+						next_IX := std_logic_vector(unsigned(reg_IX)+1);
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 						next_state := read_opcode;
 
-					-- Decrement the index register. Clock Cycles = 1;
-						next_IX := std_logic_vector(unsigned(operand)-1);
+					-- Decrement the index register. Clock Cycles = 1.
+					when dec_IX =>
+						next_IX := std_logic_vector(unsigned(reg_IX)-1);
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 						next_state := read_opcode;
-
+						
 					-- Let the defaults stand;
 					when others => null;					
 						
