@@ -46,13 +46,16 @@
 -- instruction memory, configured as ROM or DPRAM. All EBR memory is 
 -- synchronous. We can also use asynchronous, distributed ROM.
 
--- The process memory must be asynchronous on read cycles. If the 
+-- The process memory must be asynchronous on read cycles. If the
 -- memory reads were to be synchronous, it would be impossible for the
--- processor to complete a read instruction in one clock cycle. But
--- the processor provides a Read Data Strobe (RDS) signal to mark
--- when it is reading, so peripherals can respond to being read,
--- as might a FIFO buffer. Process memory writes must take place on 
--- the rising edge of CK when Write Data Strobe (WDS) is asserted.-- The address and data are provided by mcu_addr and mcu_data_out.
+-- processor to complete a read instruction in one clock cycle. The
+-- Read Data Strobe (RDS) indicates that the processor will consume
+-- the data on mcu_data_in on the next rising edge of CK. Peripherals
+-- may respond to the read on that same edge, as might a FIFO buffer.
+-- Process memory writes take place on the rising edge of CK when
+-- Write Data Strobe (WDS) is asserted. The address and outgoing data
+-- are provided by mcu_addr and mcu_data_out. Consecutive read or
+-- write instructions may leave RDS or WDS asserted continuously.
 
 -- The RMC5 instructions do not carry data constants. Data constants 
 -- must be provided by locations in process memory. Either the process
@@ -81,10 +84,11 @@
 -- and data must be valid at that edge. Consecutive write
 -- instructions may leave WDS asserted continuously.
 
--- V1.2, [26-NOV-26] Change control ports to boolean. Add CKEN to 
--- permit suspension of instruction execution. Inhibit process memory 
--- and stack writes during RESET or suspension. Add Read Data Strobe
--- (RDS), increases size from 233 LUTs to 247 LUTs.
+-- V1.2, [26-NOV-26] Change control ports to boolean. Add CKEN to
+-- permit suspension of instruction execution. Inhibit process memory
+-- accesses and stack writes during RESET or suspension. Add Read
+-- Data Strobe (RDS), increasing size from 233 LUTs to 247 LUTs
+-- when used. When RDS is unused, size remains 233 LUTs.
 
 library ieee;  
 use ieee.std_logic_1164.all;
@@ -259,7 +263,7 @@ architecture behavior of RMC5_MCU is
 	signal stack_data_out : std_logic_vector(stack_width-1 downto 0);
 	signal stack_data_in : std_logic_vector(stack_width-1 downto 0);
 	signal WRST : boolean; -- Write Stack
-	signal IOEN : boolean;	-- Enable Writing
+	signal IOEN : boolean;	-- Enable Memory Access
 	attribute syn_keep of WRST, IOEN : signal is true;
 	attribute nomerge of WRST, IOEN : signal is "";	
 	
@@ -585,8 +589,8 @@ begin
 		end if;
 	end process;
 	
--- Write enable takes CKEN and combines with !RESET.
-	IOEN <= CKEN and (RESET = '0');	
+-- Enable memory access when CKEN is asserted and RESET is not.
+	IOEN <= CKEN and (RESET = '0');
 
 -- Calculate the Read Data Strobe.
 	RDS <= IOEN and (state = read_opcode)
