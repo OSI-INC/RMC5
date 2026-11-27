@@ -36,8 +36,8 @@
 -- five to sixteen. The stack provides asynchronous reads and synchronous 
 -- writes.
 
--- The instruction memory and process memory are external to the RMC5.-- The instruction memory should be pre-loaded with the program. It can
--- be asynchronous or synchronous memory, but if synchronous, it must be 
+-- The instruction memory and process memory are external to the RMC5.-- This memory should be pre-loaded with the program. It can be 
+-- asynchronous or synchronous memory, but if synchronous, it must be 
 -- read on the falling edge of CK and written on the rising edge of CK. 
 -- Writing to instruction memory implies a dual-port memory to which 
 -- we can write one location even as we are reading from another location.
@@ -48,27 +48,31 @@
 
 -- The process memory must be asynchronous on read cycles. If the 
 -- memory reads were to be synchronous, it would be impossible for the
--- processor to complete a read instruction in one clock cycle.
--- Process memory writes must take place on the rising edge of CK 
--- when WDS is true. The address and data are provided by mcu_addr 
--- and mcu_data_out.
+-- processor to complete a read instruction in one clock cycle. But
+-- the processor provides a Read Data Strobe (RDS) signal to mark
+-- when it is reading, so peripherals can respond to being read,
+-- as might a FIFO buffer. Process memory writes must take place on 
+-- the rising edge of CK when Write Data Strobe (WDS) is asserted.-- The address and data are provided by mcu_addr and mcu_data_out.
 
 -- The RMC5 instructions do not carry data constants. Data constants 
 -- must be provided by locations in process memory. Either the process
 -- memory must contain eight-bit ROM containing the constants, or the
--- process RAM must be initialized with constants in certain locations.
+-- process RAM must be initialized with constants in certain locations,
+-- or a 256-byte range of memory can return the lower eight bits of
+-- the address as a constant.
 
--- The IRQ input is the interrupt request line from external logic. The memory 
--- management unit (MMU) must provide a way for the MCU to clear the IRQ signal 
--- so it can get back to its main program. The ISRV output is a flag to show
--- that an interrupt is being serviced. The flag is set on the falling edge of
--- the clock, which is convenient for the clock boost state machines we tend
--- to use in our battery-powered devices. Interrupt entry saves the program 
--- counter on the stack and sets the Interrupt Disable flag. The accumulator, 
--- index register, and arithmetic flags are not saved automatically. The 
--- interrupt routine must preserve these if required. Nested interrupts are 
--- not supported by the ISRV mechanism. The RESET signal will put the program 
--- counter back to start_pc. Interrupts execute from interrupt_pc.
+-- The IRQ input is the interrupt request line from external logic. 
+-- The memory management unit (MMU) must provide a way for the MCU to 
+-- clear the IRQ signal so it can get back to its main program. The ISRV 
+-- output is a flag to show that an interrupt is being serviced. The flag 
+-- is set on the falling edge of the clock, which is convenient for the 
+-- clock boost state machines we tend to use in our battery-powered 
+-- devices. Interrupt entry saves the program counter on the stack and 
+-- sets the Interrupt Disable flag. The accumulator, index register, and 
+-- arithmetic flags are not saved automatically. The interrupt routine 
+-- must preserve these if required. Nested interrupts are not supported 
+-- by the ISRV mechanism. The RESET signal will put the program counter 
+-- back to start_pc. Interrupts execute from interrupt_pc.
 
 -- V1.1, [29-OCT-26] Combinatorial instruction memory interface,
 -- combinatorial read interface with external process memory.
@@ -77,9 +81,10 @@
 -- and data must be valid at that edge. Consecutive write
 -- instructions may leave WDS asserted continuously.
 
--- V1.2, [26-NOV-26] Change control ports to boolean. Add CKEN
--- to permit suspension of instruction execution. Inhibit
--- process memory and stack writes during RESET or suspension.
+-- V1.2, [26-NOV-26] Change control ports to boolean. Add CKEN to 
+-- permit suspension of instruction execution. Inhibit process memory 
+-- and stack writes during RESET or suspension. Add Read Data Strobe
+-- (RDS), increases size from 233 LUTs to 247 LUTs.
 
 library ieee;  
 use ieee.std_logic_1164.all;
@@ -103,6 +108,7 @@ entity RMC5_MCU is
 		mcu_data_in : in std_logic_vector(data_len-1 downto 0); -- Incoming Data Bus
 		mcu_addr : out std_logic_vector(addr_len-1 downto 0); -- Outgoing Address Bus
 		WDS : out boolean; -- Write Data Strobe
+		RDS : out boolean; -- Read Data Strobe
 		IRQ : in boolean; -- Interrupt Request
 		ISRV : out boolean; -- Interrupt Service
 		RESET : in std_logic; -- Hard Reset
@@ -253,9 +259,9 @@ architecture behavior of RMC5_MCU is
 	signal stack_data_out : std_logic_vector(stack_width-1 downto 0);
 	signal stack_data_in : std_logic_vector(stack_width-1 downto 0);
 	signal WRST : boolean; -- Write Stack
-	signal WREN : boolean;	-- Enable Writing
-	attribute syn_keep of WRST, WREN : signal is true;
-	attribute nomerge of WRST, WREN : signal is "";	
+	signal IOEN : boolean;	-- Enable Writing
+	attribute syn_keep of WRST, IOEN : signal is true;
+	attribute nomerge of WRST, IOEN : signal is "";	
 	
 -- This signal is the one the MCU sets on the rising edge of CK to
 -- indicate that it is executing an interrupt routine. We will delay
@@ -368,7 +374,7 @@ begin
 						next_state := read_opcode;
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 						
-					-- Dseirect eight-bit write operations using IX as address. Clock 
+					-- Indirect eight-bit write operations using IX as address. Clock 
 					-- Cycles = 1.
 					when ld_IX_A =>
 						next_state := read_opcode;
@@ -381,7 +387,7 @@ begin
 						next_state := read_opcode;
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 						
-					-- Indirect eight-bit write operations using operand as address. Clock 
+					-- Direct eight-bit write operations using operand as address. Clock 
 					-- Cycles = 1.
 					when ld_m_A =>
 						next_state := read_opcode;
@@ -580,8 +586,23 @@ begin
 	end process;
 	
 -- Write enable takes CKEN and combines with !RESET.
-	WREN <= CKEN and (RESET = '0');	
+	IOEN <= CKEN and (RESET = '0');	
 
+-- Calculate the Read Data Strobe.
+	RDS <= IOEN and (state = read_opcode)
+		and not (IRQ and not flag_I)
+		and (
+			(opcode = ld_A_IX) or
+			(opcode = ld_A_m) or
+			(opcode = add_A_m) or
+			(opcode = adc_A_m) or
+			(opcode = sub_A_m) or
+			(opcode = sbc_A_m) or
+			(opcode = and_A_m) or
+			(opcode = or_A_m) or
+			(opcode = xor_A_m)
+		);
+	
 -- Here we have combinatorial logic that produces various MCU signals.
 	MCU_MUX : process (all) is
 	begin		
@@ -593,28 +614,28 @@ begin
 		
 		if IRQ and (not flag_I) and (state = read_opcode) then
 			stack_data_in(addr_len-1 downto 0) <= prog_cntr;
-			WRST <= WREN;
+			WRST <= IOEN;
 		else
 			case opcode is
 			
 			when ld_m_A =>
 				if (state = read_opcode) then
-					WDS <= WREN;
+					WDS <= IOEN;
 				end if;
 			
 			when ld_IX_A =>
 				if (state = read_opcode) then
-					WDS <= WREN;
+					WDS <= IOEN;
 				end if;
 				mcu_addr <= reg_IX;
 				
 			when ld_A_IX =>
 				mcu_addr <= reg_IX;
-			
+
 			when push_A =>
 				stack_data_in(data_len-1 downto 0) <= reg_A;
 				if (state = read_opcode) then
-					WRST <= WREN;
+					WRST <= IOEN;
 				end if;
 
 			when push_F =>
@@ -622,13 +643,13 @@ begin
 				stack_data_in(1) <= to_std_logic(flag_C);
 				stack_data_in(0) <= to_std_logic(flag_Z);
 				if (state = read_opcode) then
-					WRST <= WREN;
+					WRST <= IOEN;
 				end if;
 				
 			when call_nn =>
 				stack_data_in(addr_len-1 downto 0) <= prog_cntr;
 				if (state = read_opcode) then
-					WRST <= WREN;
+					WRST <= IOEN;
 				end if;
 
 			when others =>

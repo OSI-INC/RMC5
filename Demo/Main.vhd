@@ -19,6 +19,7 @@ port (
     mcu_data : inout std_logic_vector(data_len-1 downto 0);
     mcu_addr : out std_logic_vector(addr_len-1 downto 0);
     WDS : out boolean;
+	RDS : out boolean;
     ISRV : out boolean;
     IRQ, CKEN : in boolean;
     CK, RESET : in std_logic
@@ -68,6 +69,7 @@ begin
 			mcu_data_in => mcu_data_in,
 			mcu_addr => mcu_addr,
 			WDS => WDS,
+			RDS => RDS,
 			IRQ => IRQ,
 			ISRV => ISRV,
 			RESET => RESET,
