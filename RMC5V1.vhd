@@ -27,7 +27,8 @@
 -- memory locations are always eight bits wide.
 
 -- The RMC5 clock, CK, can be any speed up to a maximum dictated by
--- the logic chip setup, hold, and propagation times. 
+-- the logic chip setup, hold, and propagation times, which is about
+-- 10 MHz in an LCMXO2-ZE chip running with supply voltage 1.14 V.
 
 -- The program stack is internal to this entity, implemented in
 -- distributed RAM. The length of the stack is set by the sp_len generic
@@ -36,26 +37,27 @@
 -- five to sixteen. The stack provides asynchronous reads and synchronous 
 -- writes.
 
--- The instruction memory and process memory are external to the RMC5.-- This memory should be pre-loaded with the program. It can be 
--- asynchronous or synchronous memory, but if synchronous, it must be 
--- read on the falling edge of CK and written on the rising edge of CK. 
--- Writing to instruction memory implies a dual-port memory to which 
--- we can write one location even as we are reading from another location.
--- We avoid conflict within the dual-port memory by writing and reading
--- on different edges of CK. We can use Embedded Block RAM (EBR) for 
--- instruction memory, configured as ROM or DPRAM. All EBR memory is 
--- synchronous. We can also use asynchronous, distributed ROM.
+-- The instruction memory and process memory are external to the RMC5.-- The instruction memory should be pre-loaded with the program. It 
+-- can be asynchronous or synchronous, but if it is synchronous, the
+-- instruction memory must be read on the falling edge of CK and written 
+-- on the rising edge of CK. Writing to instruction memory implies a 
+-- dual-port memory to which we can write one location even as we are 
+-- reading from another location. We avoid conflict within the dual-port 
+-- memory by writing and reading on different edges of CK. We can use 
+-- Embedded Block RAM (EBR) for instruction memory, configured as ROM or 
+-- DPRAM. All EBR memory is synchronous. We can also use asynchronous, 
+-- distributed ROM.
 
 -- The process memory must be asynchronous on read cycles. If the
--- memory reads were to be synchronous, it would be impossible for the
+-- memory reads were synchronous, it would be impossible for the
 -- processor to complete a read instruction in one clock cycle. The
 -- Read Data Strobe (RDS) indicates that the processor will consume
--- the data on mcu_data_in on the next rising edge of CK. Peripherals
--- may respond to the read on that same edge, as might a FIFO buffer.
--- Process memory writes take place on the rising edge of CK when
--- Write Data Strobe (WDS) is asserted. The address and outgoing data
--- are provided by mcu_addr and mcu_data_out. Consecutive read or
--- write instructions may leave RDS or WDS asserted continuously.
+-- mcu_data_in on the next rising edge of CK. Peripherals may respond 
+-- to the read on that same edge, as might a FIFO buffer. Process memory
+-- writes take place on the rising edge of CK when Write Data Strobe 
+-- (WDS) is asserted. The address and outgoing data are provided by 
+-- mcu_addr and mcu_data_out. Consecutive read or write instructions 
+-- may leave RDS or WDS asserted continuously.
 
 -- The RMC5 instructions do not carry data constants. Data constants 
 -- must be provided by locations in process memory. Either the process
@@ -145,26 +147,24 @@ architecture behavior of RMC5_MCU is
 -- the venerable Z80 microprocessors.
 
 -- Program control
-	constant nop       : opcode_type := "00000"; -- 00 nop
-	constant jp_nn     : opcode_type := "00001"; -- 01 jp nn
+	constant jp_nn     : opcode_type := "00000"; -- 00 jp nn
+	constant call_nn   : opcode_type := "00001"; -- 01 call nn
 	constant jp_nz_nn  : opcode_type := "00010"; -- 02 jp nz,nn
 	constant jp_z_nn   : opcode_type := "00011"; -- 03 jp z,nn
 	constant jp_nc_nn  : opcode_type := "00100"; -- 04 jp nc,nn
 	constant jp_c_nn   : opcode_type := "00101"; -- 05 jp c,nn
-	constant call_nn   : opcode_type := "00110"; -- 06 call nn
-	constant ret_cll   : opcode_type := "00111"; -- 07 ret
+	constant ret_cll   : opcode_type := "00110"; -- 06 ret
+	constant ret_int   : opcode_type := "00111"; -- 07 rti
 
 -- Stack and interrupt control
-	constant ret_int   : opcode_type := "01000"; -- 08 rti
-	constant push_A    : opcode_type := "01001"; -- 09 push A
-	constant pop_A     : opcode_type := "01010"; -- 0A pop A
-	constant push_F    : opcode_type := "01011"; -- 0B push F
-	constant pop_F     : opcode_type := "01100"; -- 0C pop F
-
--- Direct and indexed memory access
-	constant ld_m_A    : opcode_type := "01101"; -- 0D ld (nn),A
-	constant ld_A_m    : opcode_type := "01110"; -- 0E ld A,(nn)
-	constant ld_IX_A   : opcode_type := "01111"; -- 0F ld (IX),A
+	constant push_A    : opcode_type := "01000"; -- 08 push A
+	constant push_F    : opcode_type := "01001"; -- 09 push F
+	constant push_IX   : opcode_type := "01010"; -- 0A push IX
+	constant clr_iflg  : opcode_type := "01011"; -- 0B clri
+	constant pop_A     : opcode_type := "01100"; -- 0C pop A
+	constant pop_F     : opcode_type := "01101"; -- 0D pop F
+	constant pop_IX    : opcode_type := "01110"; -- 0E pop IX
+	constant set_iflg  : opcode_type := "01111"; -- 0F seti
 
 -- Arithmetic
 	constant add_A_m   : opcode_type := "10000"; -- 10 add A,(nn)
@@ -172,23 +172,25 @@ architecture behavior of RMC5_MCU is
 	constant sub_A_m   : opcode_type := "10010"; -- 12 sub A,(nn)
 	constant sbc_A_m   : opcode_type := "10011"; -- 13 sbc A,(nn)
 
--- Logical
+-- Logical and arithmetic flag control
 	constant and_A_m   : opcode_type := "10100"; -- 14 and A,(nn)
 	constant or_A_m    : opcode_type := "10101"; -- 15 or A,(nn)
 	constant xor_A_m   : opcode_type := "10110"; -- 16 xor A,(nn)
+	constant clr_aflg  : opcode_type := "10111"; -- 17 clrf
 
--- Indexed addressing
-	constant ld_A_IX   : opcode_type := "10111"; -- 17 ld A,(IX)
-	constant ld_IX_nn  : opcode_type := "11000"; -- 18 ld IX,nn
-	constant inc_IX    : opcode_type := "11001"; -- 19 inc IX
-	constant dec_IX    : opcode_type := "11010"; -- 1A dec IX
+-- Direct and indexed memory access
+	constant ld_A_m    : opcode_type := "11000"; -- 18 ld A,(nn)
+	constant ld_A_IX   : opcode_type := "11001"; -- 19 ld A,(IX)
+	constant ld_m_A    : opcode_type := "11010"; -- 1A ld (nn),A
+	constant ld_IX_A   : opcode_type := "11011"; -- 1B ld (IX),A
 
--- Rotates and flags
-	constant rl_A      : opcode_type := "11011"; -- 1B rl A
-	constant rr_A      : opcode_type := "11100"; -- 1C rr A
-	constant clr_aflg  : opcode_type := "11101"; -- 1D clrf
-	constant clr_iflg  : opcode_type := "11110"; -- 1E clri
-	constant set_iflg  : opcode_type := "11111"; -- 1F seti
+-- Index manipulation
+	constant inc_IX    : opcode_type := "11100"; -- 1C inc IX
+	constant dec_IX    : opcode_type := "11101"; -- 1D dec IX
+
+-- Rotates
+	constant rl_A      : opcode_type := "11110"; -- 1E rl A
+	constant rr_A      : opcode_type := "11111"; -- 1F rr A
 	
 -- Attributes to guide the compiler.
 	attribute syn_keep : boolean;
@@ -202,6 +204,16 @@ architecture behavior of RMC5_MCU is
 	function max_int(a, b : integer) return integer is
 	begin
 		if a > b then
+			return a;
+		else
+			return b;
+		end if;
+	end function;
+	
+-- Obtain the minimum of two integers.
+	function min_int(a, b : integer) return integer is
+	begin
+		if a < b then
 			return a;
 		else
 			return b;
@@ -240,10 +252,14 @@ architecture behavior of RMC5_MCU is
 -- read the second operand from process memory.
 	signal reg_A : data_type;
 
--- The Index Register, or IX, allows us to start at a known address in
--- process memory and either advance or retreat from that address, reading
--- or writing bytes.
-	signal reg_IX : operand_type;
+-- The Index Register, or IX, is eight bits long. We use it to create an 
+-- address for use with the ld (IX),A and ld A,(IX) instructions. If the
+-- address is less than eight bits long, the lower bits of IX will be used
+-- as the address. If the address is greater than eight bits, all of IX 
+-- will be used and the upper bits will be filled with ones. 
+	constant ix_addr_len : positive := min_int(addr_len, data_len);
+	subtype ix_reg_type is std_logic_vector(ix_addr_len-1 downto 0);
+	signal reg_IX : ix_reg_type;
 
 -- The flags are bits in the Flag Register, but we work with them as separate
 -- boolean signals so as to simplify our code. We have Zero (Z), Carry (C),
@@ -302,7 +318,8 @@ begin
 	MCU : process (all) is
 	variable next_A : data_type;
 	variable next_flag_Z, next_flag_C, next_flag_I : boolean;
-	variable next_PC, next_IX : operand_type;
+	variable next_PC : operand_type;
+	variable next_IX : ix_reg_type;
 	variable next_SP : std_logic_vector(sp_len-1 downto 0);
 	variable next_RISRV : boolean;
 	variable next_state : integer range 0 to 2;
@@ -359,11 +376,6 @@ begin
 				else
 					case opcode is
 					
-					-- The no-operation instruction. Clock Cycles = 1.
-					when nop => 
-						next_state := read_opcode;
-						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
-						
 					-- Return from interrupt, we start by decrementing the stack pointer 
 					-- and freezing the program counter. Clock Cycles = 2.
 					when ret_int =>
@@ -397,15 +409,15 @@ begin
 						next_state := read_opcode;
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 
-					-- Push operations for the eight-bit registers A and F.	Clock 
+					-- Push operations for the eight-bit registers A, IX and F.	Clock 
 					-- Cycles =	1.
-					when push_A | push_F => 
+					when push_A | push_IX | push_F => 
 						next_SP := std_logic_vector(unsigned(reg_SP)+1);
 						next_state := read_opcode;
 						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
 					
 					-- Pop instructions for eight-bit registers. Clock Cycles = 2.
-					when pop_A | pop_F =>
+					when pop_A | pop_IX | pop_F =>
 						next_SP := std_logic_vector(unsigned(reg_SP)-1);
 						next_state := read_stack;	
 						next_PC := prog_cntr;
@@ -505,12 +517,6 @@ begin
 						end if;
 						next_state := read_opcode;
 					
-					-- Load the index register, IX, with the operand. Clock Cycles = 1.
-					when ld_IX_nn =>
-						next_IX := operand;
-						next_PC := std_logic_vector(unsigned(prog_cntr)+1);
-						next_state := read_opcode;
-						
 					-- Increment the index register. Clock Cycles = 1.
 					when inc_IX =>
 						next_IX := std_logic_vector(unsigned(reg_IX)+1);
@@ -536,9 +542,12 @@ begin
 				
 				-- For the pop instructions, we take the stack value and load into a
 				-- flag register or accumulator.
-				when pop_A | pop_F =>
+				when pop_A | pop_IX | pop_F =>
 					case opcode is
-						when pop_A => next_A := stack_data_out(data_len-1 downto 0);
+						when pop_A => 
+							next_A := stack_data_out(data_len-1 downto 0);
+						when pop_IX => 
+							next_IX := stack_data_out(ix_addr_len-1 downto 0);
 						when pop_F => 
 							next_flag_I := (stack_data_out(2) = '1');
 							next_flag_C := (stack_data_out(1) = '1');		
@@ -612,7 +621,7 @@ begin
 	begin		
 		mcu_addr <= operand;
 		mcu_data_out <= reg_A;
-		stack_data_in <= (others => '0');
+		stack_data_in <= (others => '1');
 		WDS <= false;
 		WRST <= false;
 		
@@ -631,13 +640,19 @@ begin
 				if (state = read_opcode) then
 					WDS <= IOEN;
 				end if;
-				mcu_addr <= reg_IX;
+				mcu_addr(ix_addr_len-1 downto 0) <= reg_IX;
 				
 			when ld_A_IX =>
-				mcu_addr <= reg_IX;
-
+				mcu_addr(ix_addr_len-1 downto 0) <= reg_IX;
+				
 			when push_A =>
 				stack_data_in(data_len-1 downto 0) <= reg_A;
+				if (state = read_opcode) then
+					WRST <= IOEN;
+				end if;
+
+			when push_IX =>
+				stack_data_in(ix_addr_len-1 downto 0) <= reg_IX;
 				if (state = read_opcode) then
 					WRST <= IOEN;
 				end if;
