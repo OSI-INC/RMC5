@@ -48,16 +48,23 @@
 -- DPRAM. All EBR memory is synchronous. We can also use asynchronous, 
 -- distributed ROM.
 
--- The process memory must be asynchronous on read cycles. If the
--- memory reads were synchronous, it would be impossible for the
--- processor to complete a read instruction in one clock cycle. The
--- Read Data Strobe (RDS) indicates that the processor will consume
--- mcu_data_in on the next rising edge of CK. Peripherals may respond 
--- to the read on that same edge, as might a FIFO buffer. Process memory
--- writes take place on the rising edge of CK when Write Data Strobe 
--- (WDS) is asserted. The address and outgoing data are provided by 
--- mcu_addr and mcu_data_out. Consecutive read or write instructions 
--- may leave RDS or WDS asserted continuously.
+-- The process memory must be asynchronous on read cycles whenever the
+-- instruction memory is synchronous. If we equip the RMC5 with an 
+-- asynchronous instruction memory, then we can use a process memory
+-- that is synchronous on read cycles, but this is unlikely to be the
+-- case because we tend to want a large instruction memory, which will
+-- reside in EBR, and therefore be synchronous. So in practice, our 
+-- process memory must be asynchronous, or pseudo-asynchronous by being
+-- clocked on an edge between the falling edge of CK and the rising
+-- edge. Otherwise, it is impossible for the processor to complete a 
+-- read instruction in one clock cycle. The Read Data Strobe (RDS) 
+-- indicates that the processor will consume mcu_data_in on the next 
+-- rising edge of CK. Peripherals may respond to the read on that same 
+-- edge, as might a FIFO buffer. Process memory writes take place on 
+-- the rising edge of CK when Write Data Strobe (WDS) is asserted. The 
+-- address and outgoing data are provided by mcu_addr and mcu_data_out. 
+-- Consecutive read or write instructions may leave RDS or WDS asserted 
+-- continuously.
 
 -- The RMC5 instructions do not carry data constants. Data constants 
 -- must be provided by locations in process memory. Either the process
@@ -92,13 +99,22 @@
 -- Data Strobe (RDS), increasing size from 233 LUTs to 247 LUTs
 -- when used. When RDS is unused, size remains 233 LUTs.
 
+-- V1.3, [29-NOV-26] Remove nop and ld_IX_nn instructions. Replace
+-- with push_IX and pop_IX. The IX register is now at most an eight-
+-- bit address, and we combine it with ones in upper address bits
+-- to create a process address in the upper 256 bytes of process
+-- memory. We can now load IX into A and perform manipulations,
+-- then load it back. We can store pointers in memory that we can
+-- use to access what we will call the Process RAM. Size increases
+-- to 251 LUTs.
+
 library ieee;  
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity RMC5_MCU is 
 	generic (
-		addr_len : positive := 7; -- Range 5-16 for 32 to 65536 locations
+		addr_len : positive := 10; -- Range 4-16 for 32 to 65536 locations
 		data_len : positive := 8; -- Must be 8 for 8-bit data
 		opcode_len : positive := 5; -- Must be 5 for 32 opcodes
 		operand_len : positive := addr_len; -- All operands are memory addresses
@@ -252,11 +268,12 @@ architecture behavior of RMC5_MCU is
 -- read the second operand from process memory.
 	signal reg_A : data_type;
 
--- The Index Register, or IX, is eight bits long. We use it to create an 
--- address for use with the ld (IX),A and ld A,(IX) instructions. If the
--- address is less than eight bits long, the lower bits of IX will be used
--- as the address. If the address is greater than eight bits, all of IX 
--- will be used and the upper bits will be filled with ones. 
+-- The Index Register, or IX, is eighter eight bits wide or as wide as the
+-- address, whichever is less. We use it with the the indirect load
+-- operations ld (IX),A and ld A,(IX). If the address is less than eight 
+-- bits long, the lower bits of IX will be used as the address. If the 
+-- address is greater than eight bits, all of IX will be used and the upper 
+-- bits will be filled with ones. 
 	constant ix_addr_len : positive := min_int(addr_len, data_len);
 	subtype ix_reg_type is std_logic_vector(ix_addr_len-1 downto 0);
 	signal reg_IX : ix_reg_type;
@@ -640,11 +657,13 @@ begin
 				if (state = read_opcode) then
 					WDS <= IOEN;
 				end if;
+				mcu_addr <= (others => '1');
 				mcu_addr(ix_addr_len-1 downto 0) <= reg_IX;
-				
+
 			when ld_A_IX =>
+				mcu_addr <= (others => '1');
 				mcu_addr(ix_addr_len-1 downto 0) <= reg_IX;
-				
+	
 			when push_A =>
 				stack_data_in(data_len-1 downto 0) <= reg_A;
 				if (state = read_opcode) then
