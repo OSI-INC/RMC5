@@ -121,7 +121,7 @@ entity RMC5_MCU is
 		instr_len : positive := opcode_len+addr_len; -- Instruction memory width
 		sp_len : positive := 4; -- 2-16 for 4 to 65536 stack entries
 		start_pc : natural := 0; -- A location in instruction memory
-		interrupt_pc : natural := 3 -- A location in instruction memory
+		interrupt_pc : natural := 1 -- A location in instruction memory
 	);
 	port (
 		prog_cntr : out std_logic_vector(addr_len-1 downto 0); -- Outgoing Program Counter
